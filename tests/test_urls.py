@@ -157,7 +157,7 @@ async def test_expiration_can_be_set_changed_and_cleared(
         "/api/v1/urls", json={"original_url": "https://example.com"}, headers=auth_headers
     )
     link_id = created.json()["id"]
-    first_expiry = datetime.now(UTC) + timedelta(hours=1)
+    first_expiry = datetime.now(UTC) + timedelta(minutes=10)
     second_expiry = datetime.now(UTC) + timedelta(days=1)
 
     first = await client.patch(
@@ -165,6 +165,10 @@ async def test_expiration_can_be_set_changed_and_cleared(
         json={"expires_at": first_expiry.isoformat()},
         headers=auth_headers,
     )
+    short_code = created.json()["short_code"]
+    assert (await client.get(f"/{short_code}")).status_code == 307
+    # The cache entry must not outlive the link.
+    assert 0 < await app.state.redis.ttl(f"link:{short_code}") <= 600
     second = await client.patch(
         f"/api/v1/urls/{link_id}",
         json={"expires_at": second_expiry.isoformat()},

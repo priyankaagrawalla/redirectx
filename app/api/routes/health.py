@@ -23,7 +23,7 @@ async def ready(request: Request, session: SessionDep) -> ReadinessResponse | JS
     try:
         await session.execute(text("SELECT 1"))
         database_status = "ok"
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError):  # OSError: PostgreSQL could not be reached
         database_status = "unavailable"
     redis_status = "ok" if await request.app.state.link_cache.ping() else "unavailable"
     response = ReadinessResponse(

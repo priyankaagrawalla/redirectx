@@ -96,7 +96,7 @@ open: database redirects still work and requests are not incorrectly rejected by
 Registration accepts an email and a password of 8–128 characters. Emails are normalized to
 lowercase and uniquely indexed. Passwords are never stored directly. Login uses the standard
 OAuth2 password form (`username` contains the email) so Swagger's **Authorize** button works.
-Failed login always performs an Argon2 verification: nonexistent users use a fixed dummy hash so
+Argon2 work runs in a worker thread so it does not block the event loop. Failed login always performs an Argon2 verification: nonexistent users use a fixed dummy hash so
 they do not take a cheap path that reveals account existence through timing. Both failure cases use
 the same response. Access tokens require a valid signature, access type, subject, issue time, and
 expiry. Set a strong `JWT_SECRET`; known development secrets are rejected in production.
@@ -136,6 +136,8 @@ docker compose up --build
 Compose starts the API, PostgreSQL, and Redis, waits for dependency health checks, and applies
 Alembic migrations before serving. PostgreSQL also creates an isolated `redirectx_test` database
 the first time its volume is initialized. Visit `/docs`, `/health`, or `/ready` on port 8000.
+Compose also reads the token lifetime, cache TTL, rate-limit, `PUBLIC_BASE_URL`, and `LOG_LEVEL`
+values from `.env`; database and Redis addresses are fixed to the Compose services.
 
 If the PostgreSQL volume predates the included test database initializer, create it once:
 
@@ -157,7 +159,7 @@ python -m venv .venv
 pip install -e ".[dev]"
 cp .env.example .env
 alembic upgrade head
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --no-access-log
 ```
 
 The production/default database URL is PostgreSQL; SQLite is not used as a behavioral substitute.
@@ -183,7 +185,7 @@ and expired JWTs, constraint-specific collision handling, alias/expiration bound
 cache hits/misses/corruption/invalidation, Redis outages, deterministic rate-limit boundaries,
 analytics consistency and metadata limits, and dependency-aware readiness.
 
-GitHub Actions repeats lint, migration, and test checks against PostgreSQL and Redis service
+GitHub Actions repeats lint, migration, model/migration drift, and test checks against PostgreSQL and Redis service
 containers on every push and pull request.
 
 ## Development redirect benchmark
@@ -251,7 +253,8 @@ configure proxy-aware client IP handling.
 
 Request logs are structured JSON containing a request ID, method, path, response status, and
 latency. Request bodies, query strings, cookies, authorization headers, JWTs, and passwords are not
-logged. Infrastructure failures record the exception class and safe resource identifiers rather
+logged. Uvicorn's own access log is disabled because it would include query strings.
+Infrastructure failures record the exception class and safe resource identifiers rather
 than raw exception text, because database parameters or corrupt cache values can contain sensitive
 data. Unexpected SQLAlchemy failures receive a generic 503 response without internal details.
 

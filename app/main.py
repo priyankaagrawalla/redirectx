@@ -47,8 +47,10 @@ app = FastAPI(
 )
 
 
+# asyncpg connection failures reach us as plain OSErrors, not SQLAlchemyErrors.
+@app.exception_handler(OSError)
 @app.exception_handler(SQLAlchemyError)
-async def database_error_handler(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+async def database_error_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error(
         "database_operation_failed",
         path=request.url.path,
@@ -77,6 +79,14 @@ async def request_logging(request: Request, call_next):  # type: ignore[no-untyp
         )
         response.headers["X-Request-ID"] = request_id
         return response
+    except Exception as exc:
+        logger.error(
+            "request_failed",
+            method=request.method,
+            path=request.url.path,
+            error_type=type(exc).__name__,
+        )
+        raise
     finally:
         structlog.contextvars.clear_contextvars()
 

@@ -1,3 +1,4 @@
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -29,7 +30,9 @@ async def register(data: UserRegister, session: SessionDep) -> User:
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
 
-    user = User(email=str(data.email), password_hash=hash_password(data.password))
+    # Argon2 is CPU-bound, so a worker thread keeps the event loop free for other requests.
+    hashed_password = await asyncio.to_thread(hash_password, data.password)
+    user = User(email=str(data.email), password_hash=hashed_password)
     session.add(user)
     try:
         await session.commit()
@@ -53,7 +56,7 @@ async def login(
     email = form.username.strip().lower()
     user = await session.scalar(select(User).where(User.email == email))
     candidate_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
-    password_is_valid = verify_password(form.password, candidate_hash)
+    password_is_valid = await asyncio.to_thread(verify_password, form.password, candidate_hash)
     if user is None or not password_is_valid or not user.is_active:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,

@@ -44,7 +44,7 @@ async def record_click_event(
                 )
             )
             await session.commit()
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, OSError) as exc:
         logger.error(
             "analytics_write_failed",
             short_url_id=str(short_url_id),

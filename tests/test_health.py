@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 from httpx import AsyncClient
@@ -33,44 +35,52 @@ async def test_redis_outage_is_reported_as_degraded_but_still_ready(
     }
 
 
-async def test_postgres_outage_fails_readiness_but_not_liveness(client: AsyncClient) -> None:
+@asynccontextmanager
+async def failing_database(error: Exception) -> AsyncIterator[None]:
     class FailingSession:
         async def execute(self, *args):  # type: ignore[no-untyped-def]
-            raise SQLAlchemyError("simulated database outage")
+            raise error
+
+        async def scalar(self, *args):  # type: ignore[no-untyped-def]
+            raise error
 
     async def failing_session():  # type: ignore[no-untyped-def]
         yield FailingSession()
 
     app.dependency_overrides[get_db_session] = failing_session
     try:
-        ready = await client.get("/ready")
-        health = await client.get("/health")
+        yield
     finally:
         app.dependency_overrides.pop(get_db_session)
 
-    assert ready.status_code == 503
-    assert ready.json() == {
-        "status": "not_ready",
-        "dependencies": {"database": "unavailable", "redis": "ok"},
-    }
-    assert health.status_code == 200
+
+# An unreachable PostgreSQL raises a plain OSError; a failed query raises SQLAlchemyError.
+DATABASE_ERRORS = (
+    SQLAlchemyError("sensitive database detail"),
+    ConnectionRefusedError("sensitive database detail"),
+)
+
+
+async def test_postgres_outage_fails_readiness_but_not_liveness(client: AsyncClient) -> None:
+    for error in DATABASE_ERRORS:
+        async with failing_database(error):
+            ready = await client.get("/ready")
+            health = await client.get("/health")
+
+        assert ready.status_code == 503
+        assert ready.json() == {
+            "status": "not_ready",
+            "dependencies": {"database": "unavailable", "redis": "ok"},
+        }
+        assert health.status_code == 200
 
 
 async def test_unhandled_database_error_uses_sanitized_503_response(client: AsyncClient) -> None:
-    class FailingSession:
-        async def scalar(self, *args):  # type: ignore[no-untyped-def]
-            raise SQLAlchemyError("sensitive database detail")
+    headers = {"Authorization": f"Bearer {create_access_token(str(uuid.uuid4()))}"}
+    for error in DATABASE_ERRORS:
+        async with failing_database(error):
+            response = await client.get("/api/v1/urls", headers=headers)
 
-    async def failing_session():  # type: ignore[no-untyped-def]
-        yield FailingSession()
-
-    app.dependency_overrides[get_db_session] = failing_session
-    token = create_access_token(str(uuid.uuid4()))
-    try:
-        response = await client.get("/api/v1/urls", headers={"Authorization": f"Bearer {token}"})
-    finally:
-        app.dependency_overrides.pop(get_db_session)
-
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Database operation temporarily unavailable"}
-    assert "sensitive" not in response.text
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Database operation temporarily unavailable"}
+        assert "sensitive" not in response.text

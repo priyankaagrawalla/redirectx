@@ -23,8 +23,11 @@ class UnavailableRedis:
 
 
 class FailingAnalyticsContext:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
     async def __aenter__(self):  # type: ignore[no-untyped-def]
-        raise SQLAlchemyError("simulated analytics outage")
+        raise self.error
 
     async def __aexit__(self, *args):  # type: ignore[no-untyped-def]
         return None
@@ -44,6 +47,10 @@ async def test_redirect_cache_miss_then_hit_records_analytics(
         "/analytics", headers={"User-Agent": "redirectx-test", "Referer": "https://ref.example"}
     )
     assert await app.state.redis.exists("link:analytics") == 1
+    clicked = await client.get(f"/api/v1/urls/{link_id}", headers=auth_headers)
+    assert clicked.json()["click_count"] == 1
+    # A click must not look like an edit.
+    assert clicked.json()["updated_at"] == created.json()["updated_at"]
     async with AsyncSessionFactory() as session:
         await session.execute(
             update(ShortURL)
@@ -102,6 +109,10 @@ async def test_missing_inactive_and_expired_links_have_distinct_behavior(
         await session.commit()
     await app.state.link_cache.delete("expired-link")
     assert (await client.get("/expired-link")).status_code == 410
+
+    for expired_filter, expected in (("true", "expired-link"), ("false", "inactive-link")):
+        listing = await client.get(f"/api/v1/urls?expired={expired_filter}", headers=auth_headers)
+        assert [item["short_code"] for item in listing.json()["items"]] == [expected]
 
 
 async def test_analytics_are_owner_only(client: AsyncClient, auth_headers: dict[str, str]) -> None:
@@ -170,11 +181,11 @@ async def test_analytics_failure_does_not_break_redirect(
         json={"original_url": "https://example.com", "custom_alias": "analytics-down"},
         headers=auth_headers,
     )
-    monkeypatch.setattr(
-        "app.services.analytics.AsyncSessionFactory", lambda: FailingAnalyticsContext()
-    )
-    response = await client.get("/analytics-down")
-    assert response.status_code == 307
+    for error in (SQLAlchemyError("query failed"), ConnectionRefusedError("unreachable")):
+        context = FailingAnalyticsContext(error)
+        monkeypatch.setattr("app.services.analytics.AsyncSessionFactory", lambda c=context: c)
+        response = await client.get("/analytics-down")
+        assert response.status_code == 307
 
 
 async def test_analytics_truncates_oversized_request_metadata(
